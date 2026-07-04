@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Train Tracks Puzzle</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #d0d0d0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    min-height: 100vh;
+    padding: 12px;
+    font-family: Arial, sans-serif;
+    user-select: none;
+  }
+  h1 { color: #333; font-size: 18px; margin-bottom: 8px; letter-spacing: 1px; }
+
+  .puzzle-area {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    background: #e8e8e8;
+    border-radius: 6px;
+    padding: 10px;
+    border: 1px solid #bbb;
+  }
+  .col-clues { display: flex; margin-left: 36px; margin-bottom: 2px; }
+  .col-clue { width: 52px; text-align: center; font-size: 22px; font-weight: bold; color: #228822; }
+  .grid-row-wrap { display: flex; align-items: center; }
+  .row-clue { width: 32px; text-align: right; font-size: 22px; font-weight: bold; color: #228822; padding-right: 4px; }
+
+  .cell {
+    width: 52px; height: 52px;
+    border: 1px solid #ccc;
+    cursor: pointer;
+    position: relative;
+    background: white;
+    overflow: hidden;
+  }
+  .cell:hover { background: #f0f0ff; }
+  .cell.fixed { cursor: default; background: #d8d8d8; }
+  .cell canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+
+  .instructions { margin-top: 8px; font-size: 12px; color: #555; text-align: center; }
+</style>
+</head>
+<body>
+<h1>Train Tracks</h1>
+<div class="puzzle-area">
+  <div class="col-clues" id="colClues"></div>
+  <div id="gridRows"></div>
+</div>
+<p class="instructions">Click a cell to cycle through track pieces. Fixed (gray) cells cannot be changed.</p>
+
+<script>
+// Track types:
+// 0=empty, 1=horiz, 2=vert,
+// 3=curve connecting LEFT & TOP edges (pivot centre bottom-right, arc in top-left quadrant)
+// 4=curve connecting RIGHT & TOP edges (pivot centre bottom-left, arc in top-right quadrant)
+// 5=curve connecting LEFT & BOTTOM edges (pivot centre top-right, arc in bottom-left quadrant)
+// 6=curve connecting RIGHT & BOTTOM edges (pivot centre top-left, arc in bottom-right quadrant)
+// Visually: 3=┘ 4=└ 5=┐ 6=┌
+
+// CYCLE ORDER: blank -> horiz -> vert -> curve┘ -> curve└ -> curve┐ -> curve┌ -> blank
+const CYCLE = [0, 1, 2, 3, 4, 5, 6];
+
+const COLS = 10, ROWS = 10;
+const COL_CLUES = [3,7,6,2,6,9,5,3,3,2];
+const ROW_CLUES = [3,1,4,3,4,7,8,7,3,6];
+const CELL = 52;
+
+let grid = Array.from({length:ROWS}, () => Array(COLS).fill(0));
+let fixedSet = new Set();
+
+function initFixed() {
+  // Closely matching the image layout
+  const placements = [
+    // Row 0: curve into col4, horiz, curve down
+    [0,3,6],[0,4,1],[0,5,4],
+    // Col 5 vertical down rows 1-3
+    [1,5,2],[2,5,2],
+    // Row 3: comes back left
+    [3,5,5],[3,4,1],[3,3,3],
+    // Col 3 down row 4
+    [4,3,2],
+    // Row 5: curves right
+    [5,3,6],[5,4,1],[5,5,1],[5,6,4],
+    // Left entry row 2
+    [2,0,1],[2,1,1],[2,2,3],
+    // Col 2 down rows 3-4
+    [3,2,2],[4,2,2],
+    // Row 5 left part
+    [5,2,6],
+    // Row 6 snake
+    [6,2,3],[6,1,1],[6,0,5],
+    // Col 0 down
+    [7,0,2],
+    // Row 7 right
+    [7,1,6],[7,2,7], // 7=unknown/?
+    // Rows 8-9 bottom left
+    [8,2,3],[8,1,1],[8,0,4],
+    [9,0,2],[9,1,6],[9,2,1],[9,3,1],[9,4,4],
+    // Col 4 up
+    [8,4,2],
+    // Row 8 bottom
+    [8,5,6],[8,6,3],[8,7,5],[8,8,1],[8,9,4],
+    // Col 9 up
+    [7,9,2],[6,9,2],
+    // Row 6 right
+    [6,8,3],[6,7,1],[6,6,1],[6,5,1],[6,4,5],
+    // Col 4 connecting
+    [7,4,2],
+    // Row 7 bottom
+    [7,5,6],[7,6,1],[7,7,1],[7,8,3],
+    // Row 9 bottom
+    [9,5,1],[9,6,1],[9,7,3],
+  ];
+  for (const [r,c,t] of placements) {
+    if (r < ROWS && c < COLS) {
+      grid[r][c] = t;
+      fixedSet.add(`${r},${c}`);
+    }
+  }
+}
+
+// ─── Drawing ──────────────────────────────────────────────────────────────────
+function drawTrack(ctx, type, s) {
+  ctx.clearRect(0, 0, s, s);
+  if (type === 0) return;
+
+  if (type === 7) { // unknown ?
+    ctx.fillStyle = 'rgba(180,180,180,0.45)';
+    ctx.fillRect(2,2,s-4,s-4);
+    ctx.fillStyle = '#555';
+    ctx.font = `bold ${s*0.46}px Arial`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', s/2, s/2+1);
+    return;
+  }
+
+  const railGap = s * 0.20;   // half-gap between the two rails
+  const railW   = 2.5;
+  const tieW    = 2.0;
+  const railCol = '#111';
+  const tieCol  = '#8a8030';
+  const bgCol   = 'rgba(160,160,100,0.18)';
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  if (type === 1) { // horizontal
+    const y1 = s/2 - railGap, y2 = s/2 + railGap;
+    ctx.fillStyle = bgCol;
+    ctx.fillRect(0, y1-3, s, y2-y1+6);
+    ctx.strokeStyle = tieCol; ctx.lineWidth = tieW;
+    const step = s * 0.115;
+    for (let x = step*0.5; x < s; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, y1-2); ctx.lineTo(x, y2+2); ctx.stroke();
+    }
+    ctx.strokeStyle = railCol; ctx.lineWidth = railW;
+    ctx.beginPath(); ctx.moveTo(0,y1); ctx.lineTo(s,y1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,y2); ctx.lineTo(s,y2); ctx.stroke();
+
+  } else if (type === 2) { // vertical
+    const x1 = s/2 - railGap, x2 = s/2 + railGap;
+    ctx.fillStyle = bgCol;
+    ctx.fillRect(x1-3, 0, x2-x1+6, s);
+    ctx.strokeStyle = tieCol; ctx.lineWidth = tieW;
+    const step = s * 0.115;
+    for (let y = step*0.5; y < s; y += step) {
+      ctx.beginPath(); ctx.moveTo(x1-2,y); ctx.lineTo(x2+2,y); ctx.stroke();
+    }
+    ctx.strokeStyle = railCol; ctx.lineWidth = railW;
+    ctx.beginPath(); ctx.moveTo(x1,0); ctx.lineTo(x1,s); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x2,0); ctx.lineTo(x2,s); ctx.stroke();
+
+  } else {
+    // Curves centred on the cell: radius = s/2
+    // The arc pivot is the CENTRE of the cell (s/2, s/2).
+    // We draw two concentric arcs at radius (s/2 - railGap) and (s/2 + railGap).
+    // Each curve type spans a 90° quarter and exits through two edge midpoints.
+    //
+    // type 3: ┘  connects left-edge-mid & top-edge-mid  → arc from 180° to 270° ... NO
+    //   Actually with pivot at centre and radius s/2:
+    //   Left mid  = (0,   s/2) → angle 180°
+    //   Right mid = (s,   s/2) → angle 0°
+    //   Top mid   = (s/2, 0  ) → angle 270° (=-90°)
+    //   Bottom mid= (s/2, s  ) → angle 90°
+    //
+    // type 3 ┘ : left + top   → angles 180° and 270°  arc from 180°→270° (going clockwise = standard)
+    // type 4 └ : right + top  → angles 0° and 270°    arc from 270°→360°
+    // type 5 ┐ : left + bottom→ angles 180° and 90°   arc from 90°→180°
+    // type 6 ┌ : right + bottom→ angles 0° and 90°    arc from 0°→90°
+
+    let a1, a2;
+    const PI = Math.PI;
+    if      (type === 3) { a1 = PI;      a2 = 3*PI/2; } // left→top   ┘
+    else if (type === 4) { a1 = 3*PI/2;  a2 = 2*PI;   } // top→right  └
+    else if (type === 5) { a1 = PI/2;    a2 = PI;     } // bottom→left┐
+    else                 { a1 = 0;       a2 = PI/2;   } // right→bottom┌
+
+    const cx = s/2, cy = s/2;
+    const Rmid = s/2;
+    const r1 = Rmid - railGap;
+    const r2 = Rmid + railGap;
+
+    // Background wedge
+    ctx.beginPath();
+    ctx.arc(cx, cy, r1-3, a1, a2);
+    ctx.arc(cx, cy, r2+3, a2, a1, true);
+    ctx.closePath();
+    ctx.fillStyle = bgCol;
+    ctx.fill();
+
+    // Ties along arc
+    const steps = 7;
+    ctx.strokeStyle = tieCol; ctx.lineWidth = tieW;
+    for (let i = 0; i <= steps; i++) {
+      const a = a1 + (a2 - a1) * (i / steps);
+      const cos = Math.cos(a), sin = Math.sin(a);
+      ctx.beginPath();
+      ctx.moveTo(cx + (r1-3)*cos, cy + (r1-3)*sin);
+      ctx.lineTo(cx + (r2+3)*cos, cy + (r2+3)*sin);
+      ctx.stroke();
+    }
+
+    // Rails
+    ctx.strokeStyle = railCol; ctx.lineWidth = railW;
+    ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.arc(cx, cy, r1, a1, a2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, r2, a1, a2); ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ─── Build grid ───────────────────────────────────────────────────────────────
+initFixed();
+
+const colCluesEl = document.getElementById('colClues');
+COL_CLUES.forEach(n => {
+  const d = document.createElement('div');
+  d.className = 'col-clue'; d.textContent = n;
+  colCluesEl.appendChild(d);
+});
+
+const gridRows = document.getElementById('gridRows');
+const cells = [];
+
+for (let r = 0; r < ROWS; r++) {
+  const rowWrap = document.createElement('div');
+  rowWrap.className = 'grid-row-wrap';
+
+  const rc = document.createElement('div');
+  rc.className = 'row-clue'; rc.textContent = ROW_CLUES[r];
+  rowWrap.appendChild(rc);
+
+  const rowDiv = document.createElement('div');
+  rowDiv.style.display = 'flex';
+  // Left border on first row div
+  if (r === 0) rowDiv.style.borderTop = '2px solid #666';
+  rowDiv.style.borderBottom = '1px solid #888';
+
+  for (let c = 0; c < COLS; c++) {
+    const cell = document.createElement('div');
+    const isFixed = fixedSet.has(`${r},${c}`);
+    cell.className = 'cell' + (isFixed ? ' fixed' : '');
+    if (c === 0) cell.style.borderLeft = '2px solid #666';
+    if (c === COLS-1) cell.style.borderRight = '2px solid #666';
+
+    const cvs = document.createElement('canvas');
+    cvs.width = cvs.height = CELL;
+    cell.appendChild(cvs);
+
+    if (!isFixed) {
+      cell.addEventListener('click', () => {
+        const cur = grid[r][c];
+        const idx = CYCLE.indexOf(cur);
+        grid[r][c] = CYCLE[(idx + 1) % CYCLE.length];
+        renderCell(r, c);
+      });
+    }
+
+    cells.push({r, c, cell, cvs});
+    rowDiv.appendChild(cell);
+  }
+
+  rowWrap.appendChild(rowDiv);
+  gridRows.appendChild(rowWrap);
+}
+
+// Bottom border
+const lastRow = gridRows.lastElementChild;
+if (lastRow) lastRow.querySelector('div').style.borderBottom = '2px solid #666';
+
+function renderCell(r, c) {
+  const found = cells.find(x => x.r===r && x.c===c);
+  if (!found) return;
+  const ctx = found.cvs.getContext('2d');
+  // Fixed cells get gray background
+  if (fixedSet.has(`${r},${c}`)) {
+    ctx.clearRect(0,0,CELL,CELL);
+    ctx.fillStyle = '#d8d8d8';
+    ctx.fillRect(0,0,CELL,CELL);
+  }
+  drawTrack(ctx, grid[r][c], CELL);
+}
+
+for (let r = 0; r < ROWS; r++)
+  for (let c = 0; c < COLS; c++)
+    renderCell(r, c);
+</script>
+</body>
+</html>
